@@ -312,7 +312,7 @@ def _augment(chat_id, prompt, sender=None):
     return prompt
 
 
-def _base_cmd(prompt, extra_system="", model=None):
+def _base_cmd(prompt, extra_system="", model=None, effort=None):
     """`extra_system`: per-turn context the SYSTEM knows (2026-08-20, #252).
 
     Not in the prompt, deliberately. Context appended to the user's message
@@ -322,7 +322,9 @@ def _base_cmd(prompt, extra_system="", model=None):
     said. The system channel is where facts we supply belong; the empty
     default keeps every existing caller byte-identical."""
     cmd = [C.CLAUDE_BIN, "-p", prompt, "--model", model or C.current_model(), "--dangerously-skip-permissions"]
-    if not model and C.current_effort():      # a person's turn on the profile model; routine turns keep the default
+    if effort:                                # a per-chat override's own effort (tgconf.chat_model)
+        cmd += ["--effort", effort]
+    elif not model and C.current_effort():    # a person's turn on the profile model; routine turns keep the default
         cmd += ["--effort", C.current_effort()]
     sysmsg = "\n\n".join(x for x in (C.APPEND_SYSTEM, extra_system) if x)
     if sysmsg:
@@ -467,18 +469,22 @@ def classify_error(text):
 def ask(chat_id, prompt, sender=None, model=None):
     """`model`: override for this one turn (routine automated turns run on
     tgconf.routine_model(); people's messages keep the profile model)."""
+    effort = None
+    cm, ce = C.chat_model(chat_id)            # per-chat override beats profile AND routine model
+    if cm:
+        model, effort = cm, ce
     prompt = _augment(chat_id, prompt, sender)
     with _chat_lock(chat_id):
         prompt = _maybe_rotate(chat_id) + prompt
         sid, inited = _resolve(chat_id)
-        text, err = _run(_base_cmd(prompt, model=model) + ["--output-format", "json"] + _sess_args(sid, inited))
+        text, err = _run(_base_cmd(prompt, model=model, effort=effort) + ["--output-format", "json"] + _sess_args(sid, inited))
         if err is not None and not inited and "already in use" in err:
             # Session exists on disk but init was never recorded (first turn died after
             # the CLI created it). Resume it instead of re-creating.
-            text, err = _run(_base_cmd(prompt, model=model) + ["--output-format", "json", "--resume", sid])
+            text, err = _run(_base_cmd(prompt, model=model, effort=effort) + ["--output-format", "json", "--resume", sid])
         if err is not None:
             sid = str(uuid.uuid4())
-            text, err = _run(_base_cmd(prompt, model=model) + ["--output-format", "json", "--session-id", sid])
+            text, err = _run(_base_cmd(prompt, model=model, effort=effort) + ["--output-format", "json", "--session-id", sid])
         if err is not None:
             return f"{ERROR_SENTINEL}{err}"
         _mark_inited(chat_id, sid)

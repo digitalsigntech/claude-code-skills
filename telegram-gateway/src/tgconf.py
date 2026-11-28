@@ -155,6 +155,24 @@ def routine_model():
     return "claude-sonnet-5-5"
 
 
+def chat_model(chat_id):
+    """Per-chat model override: profile agent.chat_models {"<chat_id>": {"model": M, "effort": E}}
+    (or just "<chat_id>": M). Wins over BOTH the profile model and routine_model for that chat, so a
+    group's scheduled checks run on it too. the owner 2026-11-28: Space Backup group on Fable ("give
+    them some brainpower") while the backup-slowness work is open. Returns (model, effort) or (None, None)."""
+    try:
+        with open(_profile_path()) as fh:
+            m = ((json.load(fh).get("agent") or {}).get("chat_models") or {}).get(str(chat_id))
+    except (OSError, ValueError):
+        return None, None
+    if isinstance(m, str) and m.strip():
+        return m.strip(), None
+    if isinstance(m, dict) and (m.get("model") or "").strip():
+        e = (m.get("effort") or "").strip().lower()
+        return m["model"].strip(), (e if e in ("low", "medium", "high", "xhigh", "max") else None)
+    return None, None
+
+
 HOST_LABEL = os.environ.get("TG_HOST_LABEL") or P.get("host.label", "this machine")
 WORKSPACE_LABEL = os.environ.get("TG_WORKSPACE_LABEL") or P.get(
     "workspace.label", "workspace")
