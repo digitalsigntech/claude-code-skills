@@ -475,7 +475,8 @@ def handle_album(msgs, chat_id):
                         "(no caption — if the ongoing conversation makes clear what "
                         "to do with these files, do it; otherwise ask the sender)"))
         with Typing(chat_id):
-            answer, files = private_turn(turn_text, chat_id, sender=_sender_first(msgs[0]))
+            answer, files = private_turn(_reply_context(msgs[0]) + turn_text, chat_id,
+                                         sender=_sender_first(msgs[0]))
             reply = "🔒 Local Agent:\n\n" + answer
         TG.send_message(chat_id, reply, reply_to=msgs[0]["message_id"])
         _arc_out(chat_id, reply)
@@ -497,7 +498,8 @@ def handle_album(msgs, chat_id):
                      "they were sent here, in this chat's context; respond to that. Do "
                      "not file them anywhere unless they clearly ask to be kept."))
         with Typing(chat_id):
-            reply = bridge.ask(chat_id, prompt, sender=_sender_full(msgs[0]))
+            reply = bridge.ask(chat_id, _reply_context(msgs[0]) + prompt,
+                               sender=_sender_full(msgs[0]))
             TG.send_message(chat_id, reply, reply_to=msgs[0]["message_id"])
         _arc_out(chat_id, reply)
 
@@ -698,7 +700,8 @@ def handle_file(msg, chat_id):
                     target=lambda: filing.update(r=_ingest(path, caption.strip())),
                     daemon=True).start()
             with Typing(chat_id):
-                answer, files = private_turn(turn_text, chat_id, sender=_sender_first(msg))
+                answer, files = private_turn(_reply_context(msg) + turn_text, chat_id,
+                                             sender=_sender_first(msg))
                 reply = "🔒 Local Agent:\n\n" + answer
             if filing is not None:
                 r = filing.get("r", "")
@@ -720,7 +723,7 @@ def handle_file(msg, chat_id):
                      "was sent here, in this chat's context; respond to that. Do not "
                      "file it anywhere unless it clearly asks to be kept."))
         with Typing(chat_id):
-            reply = bridge.ask(chat_id, prompt, sender=_sender_full(msg))
+            reply = bridge.ask(chat_id, _reply_context(msg) + prompt, sender=_sender_full(msg))
             TG.send_message(chat_id, reply, reply_to=msg["message_id"])
         _arc_out(chat_id, reply)
         return
@@ -967,14 +970,15 @@ def handle_project_text(msg, chat_id, text, kind="note", already_filed=None):
                f"{projects_mode.root(pm['project'])} (PROJECT.md, REGISTRY.md, notes/, "
                f"files/) — consult them FIRST, before the KB.] ")
         with Typing(chat_id):
-            answer, files = private_turn(ctx + text, chat_id, sender=_sender_first(msg))
+            answer, files = private_turn(ctx + _reply_context(msg) + text, chat_id,
+                                         sender=_sender_first(msg))
         reply = "🔒 Nemotron (Privacy mode):\n\n" + answer
         TG.send_message(chat_id, reply, reply_to=msg["message_id"])
         _arc_out(chat_id, reply)
         _send_private_files(chat_id, files)
         log(f"project turn (privacy) chat={chat_id}")
         return
-    prompt = projects_mode.turn_context(chat_id, filed) + "\n\n" + text
+    prompt = projects_mode.turn_context(chat_id, filed) + "\n\n" + _reply_context(msg) + text
     with Typing(chat_id):
         reply = bridge.ask(chat_id, prompt, sender=_sender_full(msg))
     TG.send_message(chat_id, reply, reply_to=msg["message_id"])
@@ -1051,7 +1055,8 @@ def handle_project_media(msg, chat_id, paths, caption):
               f"it asks something; with no caption, say in one or two lines what you did.")
     ctx = projects_mode.turn_context(chat_id, " (Media message — nothing filed yet.)")
     with Typing(chat_id):
-        reply = bridge.ask(chat_id, ctx + "\n\n" + prompt, sender=_sender_full(msg))
+        reply = bridge.ask(chat_id, ctx + "\n\n" + _reply_context(msg) + prompt,
+                           sender=_sender_full(msg))
     TG.send_message(chat_id, reply, reply_to=msg["message_id"])
     _arc_out(chat_id, reply)
     log(f"project media turn chat={chat_id} files={len(paths)}")
@@ -1231,6 +1236,7 @@ def handle_text(msg, chat_id, text):
 
     # Swipe-reply: give the turn the message being replied to (2026-12-03).
     rctx = "" if command.startswith("/") else _reply_context(msg)
+    raw_text = text
     if rctx:
         text = rctx + text
 
@@ -1244,7 +1250,7 @@ def handle_text(msg, chat_id, text):
     # Project chats: file-then-answer, project files first. Handled BEFORE the KB
     # reflexes/caches on purpose — the KB is the wrong first source here.
     if projects_mode.is_project_chat(chat_id) and not command.startswith("/"):
-        handle_project_text(msg, chat_id, text)
+        handle_project_text(msg, chat_id, raw_text)   # adds the reply context itself
         return
 
     # Always-Claude chats: no local-model interception of any kind — every message
