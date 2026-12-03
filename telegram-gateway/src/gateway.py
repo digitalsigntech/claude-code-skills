@@ -751,17 +751,18 @@ def handle_voice(msg, chat_id):
     # Echo what was heard so a bad transcription is immediately visible.
     TG.send_message(chat_id, f"🎙️ _{text}_", reply_to=msg["message_id"])
     # Q&A cache: a repeat spoken question is answered instantly (still as a voice note).
-    reply = qa_cache.lookup(text) if _qa_ok(chat_id, text) else None
+    rctx = _reply_context(msg)
+    reply = qa_cache.lookup(text) if (not rctx and _qa_ok(chat_id, text)) else None
     if reply:
         log(f"qa-cache hit (voice) chat={chat_id} {text[:60]!r}")
     else:
         prompt = (f"[Voice conversation: the user SPOKE this as a Telegram voice note and your "
                   f"reply will be read aloud by TTS. Keep it short and conversational — plain "
                   f"prose only: no markdown, no lists, no tables, no code. Reply in the language "
-                  f"they spoke (detected: {lang}).]\n\n{text}")
+                  f"they spoke (detected: {lang}).]\n\n{rctx}{text}")
         with Typing(chat_id):
             reply = bridge.ask(chat_id, prompt, sender=_sender_full(msg))
-        if _qa_ok(chat_id, text):
+        if not rctx and _qa_ok(chat_id, text):
             qa_cache.store(text, reply, source="voice-note")
     _arc_out(chat_id, reply, kind="voice")
     ogg = None
@@ -1106,6 +1107,35 @@ def _reminder_owner(msg):
 # looked at for documents (scan_reflex) — that is a file shape, not a keyword.
 
 
+def _reply_context(msg):
+    """The message this one swipe-replies to, as a prefix for the model turn.
+    Telegram puts it in reply_to_message (plus `quote` when only part of it was
+    highlighted, external_reply when it came from another chat); the turn never saw
+    it before (the owner 2026-12-03: "when I hit reply you don't see the message I
+    replied to"). Returns "" when the message is not a reply."""
+    r = msg.get("reply_to_message") or msg.get("external_reply") or {}
+    q = (msg.get("quote") or {}).get("text") or ""
+    if not r and not q:
+        return ""
+    frm = r.get("from") or {}
+    who = ("you (Claude)" if frm.get("is_bot") else
+           " ".join(x for x in (frm.get("first_name"), frm.get("last_name")) if x)
+           or (r.get("sender_chat") or {}).get("title") or "someone")
+    body = (r.get("text") or r.get("caption") or "").strip()
+    kinds = [k for k in ("photo", "document", "voice", "audio", "video", "sticker") if k in r]
+    if kinds:
+        name = (r.get("document") or {}).get("file_name")
+        body = f"[{kinds[0]}{': ' + name if name else ''}] " + body
+    if len(body) > 4000:
+        body = body[:4000] + " …[truncated]"
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["date"])) if r.get("date") else ""
+    out = (f"[The user is REPLYING to an earlier message from {who}"
+           f"{' sent ' + when if when else ''}. That message read:\n<<<\n{body or '(no text)'}\n>>>")
+    if q:
+        out += f"\nThey highlighted this part of it: <<<{q.strip()[:2000]}>>>"
+    return out + "\nTheir message below is about it.]\n\n"
+
+
 def handle_text(msg, chat_id, text):
     # Match just the first token, lowercased, with the @botname suffix (added in
     # groups, e.g. "/clear@your_bot") stripped — so commands work everywhere.
@@ -1199,6 +1229,11 @@ def handle_text(msg, chat_id, text):
             log(f"feedback chat={chat_id} {summary}")
             return
 
+    # Swipe-reply: give the turn the message being replied to (2026-12-03).
+    rctx = "" if command.startswith("/") else _reply_context(msg)
+    if rctx:
+        text = rctx + text
+
     # Masked chats (the owner 2026-10-12): cloud Claude on placeholders only — the
     # message is masked here, the turn's only tool is mtool.py, the reply is
     # unmasked before it is sent. Never Nemotron, never the raw-tool turn.
@@ -1258,7 +1293,7 @@ def handle_text(msg, chat_id, text):
     # intent queries never reach it. Only standalone question-shaped messages qualify
     # (see qa_cache.cacheable); everything else falls through untouched.
     user_q = text          # pristine question for the cache (reflexes may augment text)
-    if not command.startswith("/") and _qa_ok(chat_id, text):
+    if not command.startswith("/") and not rctx and _qa_ok(chat_id, text):
         cached = qa_cache.lookup(text)
         if cached:
             TG.send_message(chat_id, "⚡ " + cached, reply_to=msg["message_id"])
@@ -1289,7 +1324,7 @@ def handle_text(msg, chat_id, text):
             reply = bridge.ask(chat_id, text, sender=_sender_full(msg))
         TG.send_message(chat_id, reply, reply_to=msg["message_id"])
         _arc_out(chat_id, reply)
-        if _qa_ok(chat_id, user_q):
+        if not rctx and _qa_ok(chat_id, user_q):
             qa_cache.store(user_q, reply, source="text")
         return
 
@@ -1314,7 +1349,7 @@ def handle_text(msg, chat_id, text):
         TG.deliver_final(chat_id, mid, reply)
     else:
         TG.send_message(chat_id, reply, reply_to=msg["message_id"])
-    if _qa_ok(chat_id, user_q):
+    if not rctx and _qa_ok(chat_id, user_q):
         qa_cache.store(user_q, reply, source="text")
 
 
